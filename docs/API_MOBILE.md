@@ -31,7 +31,7 @@ Contoh yang sudah jadi ada di modul Death Clock: `death_clock/serializers.py`, `
 
 | Modul | Prefiks | Endpoint Checkpoint 1 | Akses baca |
 |---|---|---|---|
-| Death Clock (Evan) | `/api/death-clock/` | `items/`, `items/<id>/` | login, data sendiri |
+| Death Clock (Evan) | `/api/death-clock/` | `items/`, `items/<id>/` (lengkap: lihat bagian Death Clock di bawah) | login, data sendiri |
 | Recipe Alchemist (Nuno) | `/api/recipes/` | `?scope=mine\|community`, `<id>/` | community boleh tamu |
 | Dead Drop (Joshua) | `/api/dead-drop/` | `listings/`, `listings/<id>/` | boleh tamu |
 | Graveyard (Adam) | `/api/graveyard/` | `items/`, `items/<id>/` | login, data sendiri |
@@ -70,6 +70,37 @@ Contoh yang sudah jadi ada di modul Death Clock: `death_clock/serializers.py`, `
   (sama dengan halaman login web).
 - Gagal daftar: 400 `{status: false, message, errors: {field: [pesan]}}`. Daftar tidak otomatis login;
   arahkan pengguna ke halaman login.
+
+## Endpoint Death Clock (`/api/death-clock/`)
+
+Semua wajib login dan hanya menyentuh bahan milik pengguna itu sendiri (bahan orang lain: 404).
+Contoh endpoint tulis lengkap untuk modul lain: `death_clock/api_views.py` dan `death_clock/tests/test_api.py`.
+
+| Method | Path | Body | Respons sukses |
+|---|---|---|---|
+| GET | `items/?status=&category=&storage=&q=` | | 200 list bahan (tanpa `status`: hanya bahan aktif) |
+| POST | `items/` | `name` wajib; opsional `category`, `quantity`, `unit`, `storage`, `purchase_date`, `expiry_date`, `notes` | 201 bahan |
+| GET | `items/<id>/` | | 200 bahan |
+| PUT | `items/<id>/` | sama dengan POST (`name` wajib) | 200 bahan |
+| PATCH | `items/<id>/` | field yang diubah saja | 200 bahan |
+| DELETE | `items/<id>/` | | 204 tanpa body |
+| POST | `items/<id>/resurrect/` | | 200 bahan (`status: RESURRECTED`) |
+| POST | `items/<id>/revive/` | | 200 bahan, kembali ke inventaris aktif |
+| POST | `items/<id>/quantity/` | `{"delta": 1}` atau `{"delta": -1}` (bilangan bulat selain 0) | 200 bahan, jumlah dijaga 1-9999 |
+| GET | `summary/` | | 200 `{counts: {FLATLINING, CRITICAL, STABLE, RESURRECTED, ACTIVE}, critical_days}` |
+| POST | `demo-data/` | | 201 `{created, counts}`; 409 kalau inventaris tidak kosong |
+
+- Bawaan saat tambah: kategori `OTHER`, jumlah 1, satuan `pcs`, tempat simpan `FRIDGE`, tanggal beli hari ini.
+- `expiry_date` kosong (`null`, atau tidak dikirim saat POST/PUT) diperkirakan dari kategori dan tempat simpan,
+  lalu `expiry_is_estimate` menjadi `true`. PATCH tanpa `expiry_date` mempertahankan tanggal lama, kecuali tanggal
+  itu perkiraan dan kategori, tempat simpan, atau tanggal beli berubah.
+- `resurrect/` dan `revive/` aman diketuk dua kali: bahan yang sudah dalam keadaan itu tidak berubah.
+- Validasi sama dengan form web: tanggal beli tidak boleh di masa depan, kedaluwarsa tidak boleh sebelum tanggal
+  beli. Error dikirim per field, misalnya `{"expiry_date": ["Tanggal kedaluwarsa tidak boleh sebelum tanggal beli."]}`.
+- Rate limit per pengguna: 60 request tulis per menit (GET tidak dihitung), `demo-data/` 3 per menit.
+  Kalau terlampaui: 429 dengan header `Retry-After` (detik).
+- Pilihan: `category` VEG, MEAT, DAIRY, GRAIN, OTHER; `storage` FRIDGE, FREEZER, PANTRY;
+  `unit` pcs, butir, pack, ikat, g, kg, ml, l.
 
 ## Request tulis dari Flutter (POST/PUT/PATCH/DELETE)
 
