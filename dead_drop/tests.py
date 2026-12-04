@@ -1548,8 +1548,137 @@ class FoodListingAPITests(APITestCase):
         self.assertEqual(item["owner"], "api_owner")
         self.assertEqual(item["reserved_by"], "api_reserver")
         self.assertEqual(item["status_label"], "Reserved")
-        self.assertIsInstance(item["latitude"], float)
-        self.assertIn("claimed_at", item)
+
+    def test_guest_cannot_reserve_listing(self):
+        response = self.client.post(
+            reverse("dead_drop_api:listing-reserve", args=[self.available.pk])
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.available.refresh_from_db()
+        self.assertEqual(self.available.status, ListingStatus.AVAILABLE)
+        self.assertIsNone(self.available.reserved_by)
+
+    def test_owner_cannot_reserve_own_listing(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.post(
+            reverse("dead_drop_api:listing-reserve", args=[self.available.pk])
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.available.refresh_from_db()
+        self.assertEqual(self.available.status, ListingStatus.AVAILABLE)
+        self.assertIsNone(self.available.reserved_by)
+
+    def test_authenticated_user_can_reserve_available_listing(self):
+        self.client.force_authenticate(user=self.reserver)
+
+        response = self.client.post(
+            reverse("dead_drop_api:listing-reserve", args=[self.available.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], ListingStatus.RESERVED)
+        self.assertEqual(response.json()["reserved_by"], self.reserver.username)
+        self.available.refresh_from_db()
+        self.assertEqual(self.available.status, ListingStatus.RESERVED)
+        self.assertEqual(self.available.reserved_by, self.reserver)
+
+    def test_only_first_user_can_reserve_listing(self):
+        self.client.force_authenticate(user=self.reserver)
+        reserve_url = reverse(
+            "dead_drop_api:listing-reserve", args=[self.available.pk]
+        )
+        first_response = self.client.post(reserve_url)
+
+        self.client.force_authenticate(user=self.other_user)
+        second_response = self.client.post(reserve_url)
+
+        self.assertEqual(first_response.status_code, 200)
+        # Once reserved, it is private to the poster and first reserver, so
+        # another user receives 404 without learning the listing's new state.
+        self.assertEqual(second_response.status_code, 404)
+        self.available.refresh_from_db()
+        self.assertEqual(self.available.reserved_by, self.reserver)
+
+    def test_cannot_reserve_claimed_listing(self):
+        self.client.force_authenticate(user=self.reserver)
+
+        response = self.client.post(
+            reverse("dead_drop_api:listing-reserve", args=[self.claimed.pk])
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.claimed.refresh_from_db()
+        self.assertEqual(self.claimed.status, ListingStatus.CLAIMED)
+
+    def test_reserving_missing_listing_returns_404(self):
+        self.client.force_authenticate(user=self.reserver)
+
+        response = self.client.post(
+            reverse("dead_drop_api:listing-reserve", args=[999999])
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_reserver_can_cancel_reservation(self):
+        self.client.force_authenticate(user=self.reserver)
+
+        response = self.client.post(
+            reverse("dead_drop_api:listing-cancel", args=[self.reserved.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], ListingStatus.AVAILABLE)
+        self.assertIsNone(response.json()["reserved_by"])
+        self.reserved.refresh_from_db()
+        self.assertEqual(self.reserved.status, ListingStatus.AVAILABLE)
+        self.assertIsNone(self.reserved.reserved_by)
+
+    def test_owner_can_cancel_reservation(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.post(
+            reverse("dead_drop_api:listing-cancel", args=[self.reserved.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.reserved.refresh_from_db()
+        self.assertEqual(self.reserved.status, ListingStatus.AVAILABLE)
+        self.assertIsNone(self.reserved.reserved_by)
+
+    def test_other_user_cannot_access_reservation_to_cancel_it(self):
+        self.client.force_authenticate(user=self.other_user)
+
+        response = self.client.post(
+            reverse("dead_drop_api:listing-cancel", args=[self.reserved.pk])
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.reserved.refresh_from_db()
+        self.assertEqual(self.reserved.status, ListingStatus.RESERVED)
+        self.assertEqual(self.reserved.reserved_by, self.reserver)
+
+    def test_cannot_cancel_claimed_listing(self):
+        self.client.force_authenticate(user=self.reserver)
+
+        response = self.client.post(
+            reverse("dead_drop_api:listing-cancel", args=[self.claimed.pk])
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.claimed.refresh_from_db()
+        self.assertEqual(self.claimed.status, ListingStatus.CLAIMED)
+
+    def test_cancelling_missing_listing_returns_404(self):
+        self.client.force_authenticate(user=self.reserver)
+
+        response = self.client.post(
+            reverse("dead_drop_api:listing-cancel", args=[999999])
+        )
+
+        self.assertEqual(response.status_code, 404)
 
     def test_unknown_status_returns_400(self):
         response = self.client.get(self.list_url, {"status": "missing"})
@@ -1563,5 +1692,8 @@ class FoodListingAPITests(APITestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["food_name"], "Kangkung")
-        self.assertEqual(response.json()["owner"], "api_owner")
+        item = response.json()
+        self.assertEqual(item["food_name"], "Kangkung")
+        self.assertEqual(item["owner"], "api_owner")
+        self.assertIsInstance(item["latitude"], float)
+        self.assertIn("claimed_at", item)

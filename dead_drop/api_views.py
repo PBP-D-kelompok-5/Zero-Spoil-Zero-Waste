@@ -3,10 +3,12 @@
 Checkpoint 1 (wajib sudah jalan, sebaiknya juga di PWS):
     GET  /api/dead-drop/listings/             -> listing_list: Daftar listing ?status=
     GET  /api/dead-drop/listings/<id>/        -> listing_detail: Detail listing
+    POST /api/dead-drop/listings/<id>/reserve/ -> listing_reserve: Buat reservasi
+    POST /api/dead-drop/listings/<id>/cancel/  -> listing_cancel: Batalkan reservasi
 
 Final submission:
     POST, PUT/PATCH, DELETE listings/ (hanya owner)
-    POST listings/<id>/reserve/, cancel/, claim/ (aturan transisi sama dengan views.py)
+    POST listings/<id>/claim/ (aturan transisi sama dengan views.py)
     GET geocode/?q= (OpenStreetMap)
 
 Aturan bersama (lihat docs/API_MOBILE.md):
@@ -19,9 +21,10 @@ Aturan bersama (lihat docs/API_MOBILE.md):
 """
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from dead_drop.models import FoodListing, ListingStatus
@@ -70,3 +73,68 @@ def listing_detail(request, pk):
     )
     serializer = FoodListingSerializer(listing)
     return Response(serializer.data)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def listing_reserve(request, pk):
+    listing = get_object_or_404(visible_listings_for(request.user), pk=pk)
+
+    if listing.owner_id == request.user.pk:
+        return Response(
+            {"detail": "Pemilik tidak dapat mereservasi makanannya sendiri."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    updated_count = (
+        FoodListing.objects.filter(pk=pk, status=ListingStatus.AVAILABLE)
+        .exclude(owner=request.user)
+        .update(
+            status=ListingStatus.RESERVED,
+            reserved_by=request.user,
+            updated_at=timezone.now(),
+        )
+    )
+    if not updated_count:
+        return Response(
+            {"detail": "Makanan ini tidak tersedia untuk direservasi."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    listing.refresh_from_db()
+    return Response(FoodListingSerializer(listing).data)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def listing_cancel(request, pk):
+    listing = get_object_or_404(visible_listings_for(request.user), pk=pk)
+
+    if request.user.pk not in (listing.owner_id, listing.reserved_by_id):
+        return Response(
+            {"detail": "Kamu tidak berhak membatalkan reservasi ini."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    if listing.status != ListingStatus.RESERVED:
+        return Response(
+            {"detail": "Hanya reservasi aktif yang dapat dibatalkan."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    updated_count = (
+        FoodListing.objects.filter(pk=pk, status=ListingStatus.RESERVED)
+        .filter(Q(owner=request.user) | Q(reserved_by=request.user))
+        .update(
+            status=ListingStatus.AVAILABLE,
+            reserved_by=None,
+            updated_at=timezone.now(),
+        )
+    )
+    if not updated_count:
+        return Response(
+            {"detail": "Reservasi ini sudah berubah dan tidak dapat dibatalkan."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    listing.refresh_from_db()
+    return Response(FoodListingSerializer(listing).data)

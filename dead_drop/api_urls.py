@@ -8,4 +8,6 @@ app_name = 'dead_drop_api'
 urlpatterns = [
     path('listings/', api_views.listing_list, name='listing-list'),
     path('listings/<int:pk>/', api_views.listing_detail, name='listing-detail'),
+    path('listings/<int:pk>/reserve/', api_views.listing_reserve, name='listing-reserve'),
+    path('listings/<int:pk>/cancel/', api_views.listing_cancel, name='listing-cancel'),
 ]
