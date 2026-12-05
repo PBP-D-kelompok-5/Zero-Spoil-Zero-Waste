@@ -1780,3 +1780,102 @@ class FoodListingAPITests(APITestCase):
         self.assertEqual(item["owner"], "api_owner")
         self.assertIsInstance(item["latitude"], float)
         self.assertIn("claimed_at", item)
+
+    def valid_create_payload(self, **overrides):
+        data = {
+            "food_name": "Nasi Uduk",
+            "description": "Masih hangat, sisa 2 porsi",
+            "pickup_location": "Kutek Depok",
+            "pickup_time": (timezone.now() + timedelta(hours=3)).isoformat(),
+            "pickup_notes": "Ketemu di depan gerbang kos",
+            "latitude": -6.364512,
+            "longitude": 106.828689,
+        }
+        data.update(overrides)
+        return data
+
+    def test_guest_cannot_create_listing(self):
+        before = FoodListing.objects.count()
+
+        response = self.client.post(
+            self.list_url,
+            self.valid_create_payload(),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(FoodListing.objects.count(), before)
+
+    def test_authenticated_user_can_create_listing(self):
+        self.client.force_authenticate(user=self.other_user)
+        payload = self.valid_create_payload()
+
+        response = self.client.post(self.list_url, payload, format="json")
+
+        self.assertEqual(response.status_code, 201)
+        item = response.json()
+        self.assertEqual(item["food_name"], "Nasi Uduk")
+        self.assertEqual(item["owner"], self.other_user.username)
+        self.assertEqual(item["status"], ListingStatus.AVAILABLE)
+        self.assertEqual(item["status_label"], "Available")
+        self.assertIsNone(item["reserved_by"])
+        self.assertIsNone(item["claimed_at"])
+        self.assertIsInstance(item["latitude"], float)
+        self.assertIsInstance(item["longitude"], float)
+        created = FoodListing.objects.get(pk=item["id"])
+        self.assertEqual(created.owner, self.other_user)
+        self.assertEqual(created.status, ListingStatus.AVAILABLE)
+
+    def test_create_listing_ignores_posted_owner_and_status(self):
+        self.client.force_authenticate(user=self.other_user)
+        payload = self.valid_create_payload(
+            owner=self.owner.username,
+            reserved_by=self.reserver.username,
+            status=ListingStatus.CLAIMED,
+        )
+
+        response = self.client.post(self.list_url, payload, format="json")
+
+        self.assertEqual(response.status_code, 201)
+        created = FoodListing.objects.get(pk=response.json()["id"])
+        self.assertEqual(created.owner, self.other_user)
+        self.assertEqual(created.status, ListingStatus.AVAILABLE)
+        self.assertIsNone(created.reserved_by)
+
+    def test_create_listing_rejects_past_pickup_time(self):
+        self.client.force_authenticate(user=self.owner)
+        payload = self.valid_create_payload(
+            pickup_time=(timezone.now() - timedelta(minutes=5)).isoformat(),
+        )
+
+        response = self.client.post(self.list_url, payload, format="json")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("pickup_time", response.json())
+
+    def test_create_listing_rejects_out_of_range_coordinates(self):
+        self.client.force_authenticate(user=self.owner)
+        payload = self.valid_create_payload(latitude=95.0, longitude=-185.0)
+
+        response = self.client.post(self.list_url, payload, format="json")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("latitude", response.json())
+        self.assertIn("longitude", response.json())
+
+    def test_create_listing_rejects_missing_required_fields(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.post(self.list_url, {}, format="json")
+
+        self.assertEqual(response.status_code, 400)
+        for field in (
+            "food_name",
+            "description",
+            "pickup_location",
+            "pickup_time",
+            "pickup_notes",
+            "latitude",
+            "longitude",
+        ):
+            self.assertIn(field, response.json())
