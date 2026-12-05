@@ -2,13 +2,14 @@
 
 Checkpoint 1 (wajib sudah jalan, sebaiknya juga di PWS):
     GET  /api/dead-drop/listings/             -> listing_list: Daftar listing ?status=
+    POST /api/dead-drop/listings/             -> listing_list: Buat listing baru (201)
     GET  /api/dead-drop/listings/<id>/        -> listing_detail: Detail listing
     POST /api/dead-drop/listings/<id>/reserve/ -> listing_reserve: Buat reservasi
     POST /api/dead-drop/listings/<id>/cancel/  -> listing_cancel: Batalkan reservasi
     POST /api/dead-drop/listings/<id>/claim/   -> listing_claim: Tandai sudah diklaim
 
 Final submission:
-    POST, PUT/PATCH, DELETE listings/ (hanya owner)
+    PUT/PATCH, DELETE listings/<id>/ (hanya owner)
     GET geocode/?q= (OpenStreetMap)
 
 Aturan bersama (lihat docs/API_MOBILE.md):
@@ -24,7 +25,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated, IsAuthenticatedOrReadOnly
 from rest_framework.response import Response
 
 from dead_drop.models import FoodListing, ListingStatus
@@ -46,9 +47,18 @@ def visible_listings_for(user):
     )
 
 
-@api_view(["GET"])
-@permission_classes([AllowAny])
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticatedOrReadOnly])
 def listing_list(request):
+    if request.method == "POST":
+        serializer = FoodListingSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        listing = serializer.save(owner=request.user)
+        return Response(
+            FoodListingSerializer(listing).data,
+            status=status.HTTP_201_CREATED,
+        )
+
     queryset = visible_listings_for(request.user).select_related("owner", "reserved_by")
     requested_status = request.query_params.get("status", "").strip().lower()
 
