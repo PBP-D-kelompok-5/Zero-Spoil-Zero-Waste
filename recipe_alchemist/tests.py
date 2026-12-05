@@ -825,3 +825,169 @@ class RecipeAPITests(APITestCase):
         self.client.force_login(self.other)
         self.assertEqual(self.client.delete(self.detail(recipe)).status_code, 404)
         self.assertTrue(Recipe.objects.filter(pk=recipe.pk).exists())
+
+
+class RecipeSearchAPITests(APITestCase):
+    url = '/api/recipes/search/'
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user('alice', password='pw12345!')
+        cls.other = User.objects.create_user('bob', password='pw12345!')
+
+    def make(self, user=None, **kwargs):
+        defaults = {'title': 'Nasi Goreng', 'ingredients': '2 butir telur\nnasi'}
+        defaults.update(kwargs)
+        return Recipe.objects.create(user=user or self.user, **defaults)
+
+    @patch('recipe_alchemist.api_views.find_by_ingredients', return_value=[api_result()])
+    def test_guest_gets_api_and_community_results(self, _):
+        community = self.make(self.other, title='Community', is_public=True)
+        self.make(self.other, title='Private')
+        response = self.client.get(self.url, {'ingredients': 'telur'})
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual([r['title'] for r in body['results']], ['Egg Fried Rice'])
+        self.assertEqual([r['id'] for r in body['local_results']], [community.pk])
+        self.assertEqual(body['local_results'][0]['matched'], ['telur'])
+        self.assertIsNone(body['error'])
+        self.assertEqual(body['saved_ids'], [])
+
+    @patch('recipe_alchemist.api_views.find_by_ingredients', return_value=[])
+    def test_logged_in_user_also_sees_own_private_recipes(self, _):
+        mine = self.make(self.user, title='Mine')
+        self.client.force_login(self.user)
+        body = self.client.get(self.url, {'ingredients': 'telur'}).json()
+        self.assertEqual([r['id'] for r in body['local_results']], [mine.pk])
+        self.assertTrue(body['local_results'][0]['is_owner'])
+
+    @patch('recipe_alchemist.api_views.find_by_ingredients', side_effect=SpoonacularError('Kuota habis.'))
+    def test_spoonacular_error_keeps_local_results(self, _):
+        community = self.make(self.other, is_public=True)
+        response = self.client.get(self.url, {'ingredients': 'telur'})
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body['error'], 'Kuota habis.')
+        self.assertEqual(body['results'], [])
+        self.assertEqual([r['id'] for r in body['local_results']], [community.pk])
+
+    @patch('recipe_alchemist.api_views.find_by_ingredients', return_value=[api_result(recipe_id=7)])
+    def test_saved_copy_is_not_repeated_in_local_results(self, _):
+        self.make(self.user, spoonacular_id=7, source=Recipe.Source.SPOONACULAR, ingredients='eggs\nrice')
+        self.client.force_login(self.user)
+        body = self.client.get(self.url, {'ingredients': 'telur'}).json()
+        self.assertEqual(body['local_results'], [])
+        self.assertEqual(body['saved_ids'], [7])
+
+    @patch('recipe_alchemist.api_views.find_by_ingredients', return_value=[])
+    def test_pantry_items_are_used_only_when_requested_and_logged_in(self, mock_find):
+        PantryItem.objects.create(
+            user=self.user, name='Bayam', expiry_date=timezone.localdate() + timedelta(days=1),
+        )
+        self.client.force_login(self.user)
+        self.client.get(self.url, {'use_pantry': '1'})
+        self.assertIn('Bayam', mock_find.call_args.args[0])
+
+        self.client.get(self.url)
+        self.assertNotIn('Bayam', mock_find.call_args.args[0])
+
+        self.client.logout()
+        self.client.get(self.url, {'use_pantry': '1'})
+        self.assertNotIn('Bayam', mock_find.call_args.args[0])
+
+    @patch('recipe_alchemist.api_views.find_by_ingredients', return_value=[])
+    def test_filters_are_passed_to_spoonacular(self, mock_find):
+        self.client.get(self.url, {'ingredients': 'telur, nasi', 'max_minutes': '30', 'diet': 'vegan'})
+        mock_find.assert_called_once()
+        self.assertEqual(mock_find.call_args.kwargs, {'max_minutes': 30, 'diet': 'vegan'})
+
+    @patch('recipe_alchemist.api_views.find_by_ingredients')
+    def test_invalid_filters_return_400_with_field_errors(self, mock_find):
+        response = self.client.get(self.url, {'max_minutes': '1', 'diet': 'carnivore'})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('max_minutes', response.json())
+        self.assertIn('diet', response.json())
+        mock_find.assert_not_called()
+
+
+class RecipeSaveAPITests(APITestCase):
+    url = '/api/recipes/save/'
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user('alice', password='pw12345!')
+        cls.other = User.objects.create_user('bob', password='pw12345!')
+
+    def payload(self, **overrides):
+        data = {
+            'spoonacular_id': 42, 'title': 'Egg Fried Rice', 'source_url': 'https://example.com/r',
+            'image_url': 'https://example.com/r.jpg', 'ingredients': ['eggs', 'rice', 'soy sauce'],
+            'cook_time_minutes': 20,
+        }
+        data.update(overrides)
+        return data
+
+    def test_guest_gets_403(self):
+        response = self.client.post(self.url, self.payload(), format='json')
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Recipe.objects.exists())
+
+    def test_save_creates_spoonacular_recipe_for_user(self):
+        self.client.force_login(self.user)
+        response = self.client.post(self.url, self.payload(), format='json')
+        self.assertEqual(response.status_code, 201)
+        body = response.json()
+        self.assertEqual(body['source'], 'SPOONACULAR')
+        self.assertEqual(body['spoonacular_id'], 42)
+        self.assertEqual(body['ingredient_list'], ['eggs', 'rice', 'soy sauce'])
+        self.assertEqual(body['ingredients'], 'eggs\nrice\nsoy sauce')
+        self.assertEqual(body['cook_time_minutes'], 20)
+        self.assertTrue(body['is_owner'])
+        self.assertFalse(body['is_public'])
+        recipe = Recipe.objects.get(pk=body['id'])
+        self.assertEqual(recipe.user, self.user)
+
+    def test_saving_twice_returns_existing_recipe(self):
+        self.client.force_login(self.user)
+        first = self.client.post(self.url, self.payload(), format='json')
+        second = self.client.post(self.url, self.payload(title='Changed'), format='json')
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()['id'], first.json()['id'])
+        self.assertEqual(second.json()['title'], 'Egg Fried Rice')
+        self.assertEqual(Recipe.objects.filter(user=self.user).count(), 1)
+
+    def test_other_user_can_save_the_same_spoonacular_recipe(self):
+        self.client.force_login(self.user)
+        self.client.post(self.url, self.payload(), format='json')
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.post(self.url, self.payload(), format='json').status_code, 201)
+
+    def test_missing_cook_time_and_urls_are_allowed(self):
+        self.client.force_login(self.user)
+        response = self.client.post(
+            self.url, self.payload(cook_time_minutes=None, source_url='', image_url=''), format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNone(response.json()['cook_time_minutes'])
+
+    def test_pipe_separated_ingredients_are_accepted(self):
+        self.client.force_login(self.user)
+        response = self.client.post(self.url, self.payload(ingredients='eggs | rice'), format='json')
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()['ingredient_list'], ['eggs', 'rice'])
+
+    def test_empty_ingredients_return_400(self):
+        self.client.force_login(self.user)
+        response = self.client.post(self.url, self.payload(ingredients=[]), format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('ingredients', response.json())
+
+    def test_invalid_id_and_cook_time_return_400(self):
+        self.client.force_login(self.user)
+        response = self.client.post(
+            self.url, self.payload(spoonacular_id=0, cook_time_minutes=5000), format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('spoonacular_id', response.json())
+        self.assertIn('cook_time_minutes', response.json())
+        self.assertFalse(Recipe.objects.exists())
