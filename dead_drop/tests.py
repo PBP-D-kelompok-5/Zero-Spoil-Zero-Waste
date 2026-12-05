@@ -1879,3 +1879,186 @@ class FoodListingAPITests(APITestCase):
             "longitude",
         ):
             self.assertIn(field, response.json())
+
+    def test_guest_cannot_update_listing(self):
+        response = self.client.put(
+            reverse("dead_drop_api:listing-detail", args=[self.available.pk]),
+            self.valid_create_payload(food_name="Bayam"),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.available.refresh_from_db()
+        self.assertEqual(self.available.food_name, "Kangkung")
+
+    def test_owner_can_update_available_listing_with_put(self):
+        self.client.force_authenticate(user=self.owner)
+        payload = self.valid_create_payload(
+            food_name="Bayam Organik",
+            pickup_location="Margonda Depok",
+        )
+
+        response = self.client.put(
+            reverse("dead_drop_api:listing-detail", args=[self.available.pk]),
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        item = response.json()
+        self.assertEqual(item["food_name"], "Bayam Organik")
+        self.assertEqual(item["pickup_location"], "Margonda Depok")
+        self.assertEqual(item["owner"], self.owner.username)
+        self.assertEqual(item["status"], ListingStatus.AVAILABLE)
+        self.available.refresh_from_db()
+        self.assertEqual(self.available.food_name, "Bayam Organik")
+
+    def test_owner_can_update_reserved_listing_with_patch(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            reverse("dead_drop_api:listing-detail", args=[self.reserved.pk]),
+            {"pickup_notes": "Ketemu di lobby gedung A"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        item = response.json()
+        self.assertEqual(item["pickup_notes"], "Ketemu di lobby gedung A")
+        self.assertEqual(item["status"], ListingStatus.RESERVED)
+        self.assertEqual(item["reserved_by"], self.reserver.username)
+        self.reserved.refresh_from_db()
+        self.assertEqual(self.reserved.pickup_notes, "Ketemu di lobby gedung A")
+        self.assertEqual(self.reserved.reserved_by, self.reserver)
+
+    def test_update_listing_ignores_read_only_fields(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            reverse("dead_drop_api:listing-detail", args=[self.reserved.pk]),
+            {
+                "food_name": "Kangkung Rebus",
+                "owner": self.other_user.username,
+                "reserved_by": self.other_user.username,
+                "status": ListingStatus.CLAIMED,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.reserved.refresh_from_db()
+        self.assertEqual(self.reserved.food_name, "Kangkung Rebus")
+        self.assertEqual(self.reserved.owner, self.owner)
+        self.assertEqual(self.reserved.reserved_by, self.reserver)
+        self.assertEqual(self.reserved.status, ListingStatus.RESERVED)
+
+    def test_non_owner_cannot_update_listing(self):
+        self.client.force_authenticate(user=self.other_user)
+        available_response = self.client.patch(
+            reverse("dead_drop_api:listing-detail", args=[self.available.pk]),
+            {"food_name": "Diubah"},
+            format="json",
+        )
+        reserved_hidden_response = self.client.patch(
+            reverse("dead_drop_api:listing-detail", args=[self.reserved.pk]),
+            {"food_name": "Diubah"},
+            format="json",
+        )
+
+        self.client.force_authenticate(user=self.reserver)
+        reserver_response = self.client.patch(
+            reverse("dead_drop_api:listing-detail", args=[self.reserved.pk]),
+            {"food_name": "Diubah"},
+            format="json",
+        )
+
+        self.assertEqual(available_response.status_code, 403)
+        self.assertEqual(reserved_hidden_response.status_code, 404)
+        self.assertEqual(reserver_response.status_code, 403)
+
+    def test_owner_cannot_update_claimed_listing(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            reverse("dead_drop_api:listing-detail", args=[self.claimed.pk]),
+            {"food_name": "Terlambat"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.claimed.refresh_from_db()
+        self.assertEqual(self.claimed.food_name, "Kangkung")
+
+    def test_update_listing_rejects_past_pickup_time(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            reverse("dead_drop_api:listing-detail", args=[self.available.pk]),
+            {"pickup_time": (timezone.now() - timedelta(hours=1)).isoformat()},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("pickup_time", response.json())
+
+    def test_guest_cannot_delete_listing(self):
+        response = self.client.delete(
+            reverse("dead_drop_api:listing-detail", args=[self.available.pk])
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(FoodListing.objects.filter(pk=self.available.pk).exists())
+
+    def test_owner_can_delete_available_listing(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.delete(
+            reverse("dead_drop_api:listing-detail", args=[self.available.pk])
+        )
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(FoodListing.objects.filter(pk=self.available.pk).exists())
+
+    def test_non_owner_cannot_delete_available_listing(self):
+        self.client.force_authenticate(user=self.other_user)
+
+        response = self.client.delete(
+            reverse("dead_drop_api:listing-detail", args=[self.available.pk])
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(FoodListing.objects.filter(pk=self.available.pk).exists())
+
+    def test_owner_cannot_delete_reserved_or_claimed_listing(self):
+        self.client.force_authenticate(user=self.owner)
+
+        reserved_response = self.client.delete(
+            reverse("dead_drop_api:listing-detail", args=[self.reserved.pk])
+        )
+        claimed_response = self.client.delete(
+            reverse("dead_drop_api:listing-detail", args=[self.claimed.pk])
+        )
+
+        self.assertEqual(reserved_response.status_code, 409)
+        self.assertEqual(claimed_response.status_code, 409)
+        self.assertTrue(FoodListing.objects.filter(pk=self.reserved.pk).exists())
+        self.assertTrue(FoodListing.objects.filter(pk=self.claimed.pk).exists())
+
+    def test_other_user_cannot_access_reserved_listing_to_delete_it(self):
+        self.client.force_authenticate(user=self.other_user)
+
+        response = self.client.delete(
+            reverse("dead_drop_api:listing-detail", args=[self.reserved.pk])
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(FoodListing.objects.filter(pk=self.reserved.pk).exists())
+
+    def test_deleting_missing_listing_returns_404(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.delete(
+            reverse("dead_drop_api:listing-detail", args=[999999])
+        )
+
+        self.assertEqual(response.status_code, 404)
