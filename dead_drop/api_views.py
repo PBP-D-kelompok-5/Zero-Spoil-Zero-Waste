@@ -5,10 +5,10 @@ Checkpoint 1 (wajib sudah jalan, sebaiknya juga di PWS):
     GET  /api/dead-drop/listings/<id>/        -> listing_detail: Detail listing
     POST /api/dead-drop/listings/<id>/reserve/ -> listing_reserve: Buat reservasi
     POST /api/dead-drop/listings/<id>/cancel/  -> listing_cancel: Batalkan reservasi
+    POST /api/dead-drop/listings/<id>/claim/   -> listing_claim: Tandai sudah diklaim
 
 Final submission:
     POST, PUT/PATCH, DELETE listings/ (hanya owner)
-    POST listings/<id>/claim/ (aturan transisi sama dengan views.py)
     GET geocode/?q= (OpenStreetMap)
 
 Aturan bersama (lihat docs/API_MOBILE.md):
@@ -133,6 +133,44 @@ def listing_cancel(request, pk):
     if not updated_count:
         return Response(
             {"detail": "Reservasi ini sudah berubah dan tidak dapat dibatalkan."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    listing.refresh_from_db()
+    return Response(FoodListingSerializer(listing).data)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def listing_claim(request, pk):
+    listing = get_object_or_404(visible_listings_for(request.user), pk=pk)
+
+    if listing.owner_id != request.user.pk:
+        return Response(
+            {"detail": "Hanya pemilik yang dapat menandai makanan sebagai diklaim."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    if listing.status != ListingStatus.RESERVED:
+        return Response(
+            {"detail": "Hanya reservasi aktif yang dapat ditandai sebagai diklaim."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    now = timezone.now()
+    updated_count = (
+        FoodListing.objects.filter(
+            pk=pk,
+            owner=request.user,
+            status=ListingStatus.RESERVED,
+        ).update(
+            status=ListingStatus.CLAIMED,
+            updated_at=now,
+            claimed_at=now,
+        )
+    )
+    if not updated_count:
+        return Response(
+            {"detail": "Listing ini sudah berubah dan tidak dapat ditandai sebagai diklaim."},
             status=status.HTTP_409_CONFLICT,
         )
 
