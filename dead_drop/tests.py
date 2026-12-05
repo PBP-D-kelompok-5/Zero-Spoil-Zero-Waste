@@ -2062,3 +2062,99 @@ class FoodListingAPITests(APITestCase):
         )
 
         self.assertEqual(response.status_code, 404)
+
+    def test_guest_cannot_geocode_location(self):
+        response = self.client.get(
+            reverse("dead_drop_api:geocode"),
+            {"q": "Asrama UI"},
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    @patch("dead_drop.views.requests.get")
+    def test_authenticated_user_can_geocode_location(self, mock_get):
+        cache.clear()
+        self.client.force_authenticate(user=self.owner)
+        api_response = Mock()
+        api_response.json.return_value = [
+            {
+                "lat": "-6.3483504",
+                "lon": "106.8297716",
+                "display_name": "Asrama UI, Depok, Jawa Barat",
+            }
+        ]
+        api_response.raise_for_status.return_value = None
+        mock_get.return_value = api_response
+
+        response = self.client.get(
+            reverse("dead_drop_api:geocode"),
+            {"q": "Asrama UI"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "latitude": -6.34835,
+                "longitude": 106.829772,
+                "display_name": "Asrama UI, Depok, Jawa Barat",
+            },
+        )
+
+    def test_geocode_rejects_empty_query(self):
+        cache.clear()
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.get(reverse("dead_drop_api:geocode"), {"q": "   "})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.json())
+
+    @patch("dead_drop.views.requests.get")
+    def test_geocode_returns_404_when_location_not_found(self, mock_get):
+        cache.clear()
+        self.client.force_authenticate(user=self.owner)
+        api_response = Mock()
+        api_response.json.return_value = []
+        api_response.raise_for_status.return_value = None
+        mock_get.return_value = api_response
+
+        response = self.client.get(
+            reverse("dead_drop_api:geocode"),
+            {"q": "Tempat Tidak Ada"},
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertIn("detail", response.json())
+
+    @patch("dead_drop.views.requests.get")
+    def test_geocode_returns_429_when_rate_limited(self, mock_get):
+        cache.clear()
+        self.client.force_authenticate(user=self.owner)
+        api_response = Mock()
+        api_response.json.return_value = [
+            {
+                "lat": "-6.34835",
+                "lon": "106.829771",
+                "display_name": "Asrama UI, Depok",
+            }
+        ]
+        api_response.raise_for_status.return_value = None
+        mock_get.return_value = api_response
+
+        first = self.client.get(reverse("dead_drop_api:geocode"), {"q": "Asrama UI"})
+        second = self.client.get(reverse("dead_drop_api:geocode"), {"q": "Kutek Depok"})
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 429)
+        self.assertIn("detail", second.json())
+
+    @patch("dead_drop.views.requests.get", side_effect=Timeout)
+    def test_geocode_returns_503_on_upstream_timeout(self, mock_get):
+        cache.clear()
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.get(reverse("dead_drop_api:geocode"), {"q": "Depok"})
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("detail", response.json())
