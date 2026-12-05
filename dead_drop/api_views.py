@@ -10,9 +10,7 @@ Checkpoint 1 (wajib sudah jalan, sebaiknya juga di PWS):
     POST   /api/dead-drop/listings/<id>/reserve/ -> listing_reserve: Buat reservasi
     POST   /api/dead-drop/listings/<id>/cancel/  -> listing_cancel: Batalkan reservasi
     POST   /api/dead-drop/listings/<id>/claim/   -> listing_claim: Tandai sudah diklaim
-
-Final submission:
-    GET geocode/?q= (OpenStreetMap)
+    GET    /api/dead-drop/geocode/?q=            -> listing_geocode: Pencarian koordinat OpenStreetMap
 
 Aturan bersama (lihat docs/API_MOBILE.md):
 - Pakai pola fungsi @api_view seperti Tutorial 07; route didaftarkan di api_urls.py modul ini.
@@ -32,6 +30,7 @@ from rest_framework.response import Response
 
 from dead_drop.models import FoodListing, ListingStatus
 from dead_drop.serializers import FoodListingSerializer
+from dead_drop.views import lookup_location
 
 
 def visible_listings_for(user):
@@ -229,3 +228,12 @@ def listing_claim(request, pk):
 
     listing.refresh_from_db()
     return Response(FoodListingSerializer(listing).data)
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def listing_geocode(request):
+    result, error, status_code = lookup_location(request.query_params.get("q", ""))
+    if error is not None:
+        return Response({"detail": error}, status=status_code)
+    return Response(result, status=status_code)

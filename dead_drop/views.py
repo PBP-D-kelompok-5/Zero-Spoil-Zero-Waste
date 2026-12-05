@@ -153,22 +153,14 @@ def listing_board(request, status=ListingStatus.AVAILABLE):
     )
 
 
-@login_required_ajax
-@require_GET
-def geocode_location(request):
-    query = " ".join(request.GET.get("q", "").split())
+def lookup_location(raw_query):
+    query = " ".join((raw_query or "").split())
 
     if not query:
-        return JsonResponse(
-            {"error": "Masukkan alamat atau nama lokasi."},
-            status=400,
-        )
+        return None, "Masukkan alamat atau nama lokasi.", 400
 
     if len(query) > 200:
-        return JsonResponse(
-            {"error": "Pencarian lokasi maksimal 200 karakter."},
-            status=400,
-        )
+        return None, "Pencarian lokasi maksimal 200 karakter.", 400
 
     normalized_query = query.casefold()
     query_hash = hashlib.sha256(
@@ -179,20 +171,14 @@ def geocode_location(request):
     cached_result = cache.get(cache_key)
 
     if cached_result == {"not_found": True}:
-        return JsonResponse(
-            {"error": "Lokasi tidak ditemukan."},
-            status=404,
-        )
+        return None, "Lokasi tidak ditemukan.", 404
 
     if cached_result is not None:
-        return JsonResponse(cached_result)
+        return cached_result, None, 200
 
     # Hanya izinkan maksimal satu permintaan yang belum tercache per detik.
     if not cache.add("dead_drop:nominatim:request_lock", True, timeout=1):
-        return JsonResponse(
-            {"error": "Tunggu sebentar sebelum mencari lokasi lain."},
-            status=429,
-        )
+        return None, "Tunggu sebentar sebelum mencari lokasi lain.", 429
 
     try:
         response = requests.get(
@@ -212,17 +198,11 @@ def geocode_location(request):
         response.raise_for_status()
         results = response.json()
     except (requests.RequestException, ValueError):
-        return JsonResponse(
-            {"error": "Layanan pencarian lokasi sedang tidak tersedia."},
-            status=503,
-        )
+        return None, "Layanan pencarian lokasi sedang tidak tersedia.", 503
 
     if not results:
         cache.set(cache_key, {"not_found": True}, timeout=300)
-        return JsonResponse(
-            {"error": "Lokasi tidak ditemukan."},
-            status=404,
-        )
+        return None, "Lokasi tidak ditemukan.", 404
 
     try:
         latitude = Decimal(str(results[0]["lat"])).quantize(
@@ -240,25 +220,25 @@ def geocode_location(request):
             "display_name": results[0]["display_name"],
         }
     except (KeyError, TypeError, ValueError, IndexError, InvalidOperation):
-        return JsonResponse(
-            {"error": "Respons lokasi dari layanan tidak valid."},
-            status=502,
-        )
+        return None, "Respons lokasi dari layanan tidak valid.", 502
 
     if not (-90 <= result["latitude"] <= 90):
-        return JsonResponse(
-            {"error": "Koordinat latitude dari layanan tidak valid."},
-            status=502,
-        )
+        return None, "Koordinat latitude dari layanan tidak valid.", 502
 
     if not (-180 <= result["longitude"] <= 180):
-        return JsonResponse(
-            {"error": "Koordinat longitude dari layanan tidak valid."},
-            status=502,
-        )
+        return None, "Koordinat longitude dari layanan tidak valid.", 502
 
     cache.set(cache_key, result, timeout=86400)
-    return JsonResponse(result)
+    return result, None, 200
+
+
+@login_required_ajax
+@require_GET
+def geocode_location(request):
+    result, error, status_code = lookup_location(request.GET.get("q", ""))
+    if error is not None:
+        return JsonResponse({"error": error}, status=status_code)
+    return JsonResponse(result, status=status_code)
 
 @login_required_ajax
 def create_listing(request):
