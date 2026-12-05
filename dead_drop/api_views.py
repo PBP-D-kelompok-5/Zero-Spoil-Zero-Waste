@@ -1,15 +1,17 @@
 """Endpoint DRF modul The Dead Drop (prefiks /api/dead-drop/). Diisi oleh: Joshua.
 
 Checkpoint 1 (wajib sudah jalan, sebaiknya juga di PWS):
-    GET  /api/dead-drop/listings/             -> listing_list: Daftar listing ?status=
-    POST /api/dead-drop/listings/             -> listing_list: Buat listing baru (201)
-    GET  /api/dead-drop/listings/<id>/        -> listing_detail: Detail listing
-    POST /api/dead-drop/listings/<id>/reserve/ -> listing_reserve: Buat reservasi
-    POST /api/dead-drop/listings/<id>/cancel/  -> listing_cancel: Batalkan reservasi
-    POST /api/dead-drop/listings/<id>/claim/   -> listing_claim: Tandai sudah diklaim
+    GET    /api/dead-drop/listings/             -> listing_list: Daftar listing ?status=
+    POST   /api/dead-drop/listings/             -> listing_list: Buat listing baru (201)
+    GET    /api/dead-drop/listings/<id>/        -> listing_detail: Detail listing
+    PUT    /api/dead-drop/listings/<id>/        -> listing_detail: Ubah listing (hanya owner, non-claimed)
+    PATCH  /api/dead-drop/listings/<id>/        -> listing_detail: Ubah sebagian listing (hanya owner, non-claimed)
+    DELETE /api/dead-drop/listings/<id>/        -> listing_detail: Hapus listing (hanya owner, available) (204)
+    POST   /api/dead-drop/listings/<id>/reserve/ -> listing_reserve: Buat reservasi
+    POST   /api/dead-drop/listings/<id>/cancel/  -> listing_cancel: Batalkan reservasi
+    POST   /api/dead-drop/listings/<id>/claim/   -> listing_claim: Tandai sudah diklaim
 
 Final submission:
-    PUT/PATCH, DELETE listings/<id>/ (hanya owner)
     GET geocode/?q= (OpenStreetMap)
 
 Aturan bersama (lihat docs/API_MOBILE.md):
@@ -25,7 +27,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny, IsAuthenticated, IsAuthenticatedOrReadOnly
+from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
 from rest_framework.response import Response
 
 from dead_drop.models import FoodListing, ListingStatus
@@ -74,15 +76,56 @@ def listing_list(request):
     return Response(serializer.data)
 
 
-@api_view(["GET"])
-@permission_classes([AllowAny])
+@api_view(["GET", "PUT", "PATCH", "DELETE"])
+@permission_classes([IsAuthenticatedOrReadOnly])
 def listing_detail(request, pk):
     listing = get_object_or_404(
         visible_listings_for(request.user).select_related("owner", "reserved_by"),
         pk=pk,
     )
-    serializer = FoodListingSerializer(listing)
-    return Response(serializer.data)
+    if request.method == "GET":
+        return Response(FoodListingSerializer(listing).data)
+
+    if listing.owner_id != request.user.pk:
+        message = (
+            "Hanya pemilik yang dapat menghapus listing ini."
+            if request.method == "DELETE"
+            else "Hanya pemilik yang dapat mengubah listing ini."
+        )
+        return Response({"detail": message}, status=status.HTTP_403_FORBIDDEN)
+
+    if request.method == "DELETE":
+        if listing.status != ListingStatus.AVAILABLE:
+            return Response(
+                {"detail": "Hanya listing yang masih tersedia yang dapat dihapus."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        deleted_count, _ = FoodListing.objects.filter(
+            pk=pk,
+            owner=request.user,
+            status=ListingStatus.AVAILABLE,
+        ).delete()
+        if not deleted_count:
+            return Response(
+                {"detail": "Listing ini sudah berubah dan tidak dapat dihapus."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    if listing.status == ListingStatus.CLAIMED:
+        return Response(
+            {"detail": "Listing yang sudah diklaim tidak dapat diubah."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    serializer = FoodListingSerializer(
+        listing,
+        data=request.data,
+        partial=request.method == "PATCH",
+    )
+    serializer.is_valid(raise_exception=True)
+    updated_listing = serializer.save()
+    return Response(FoodListingSerializer(updated_listing).data)
 
 
 @api_view(["POST"])
