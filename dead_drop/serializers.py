@@ -6,6 +6,10 @@ Bentuk field ikuti FoodListing.to_dict() yang dipakai endpoint /json/ lama, supa
 di Flutter sama dengan data situs web. Field hasil hitungan (label, status, dsb.) dibuat
 read-only lewat SerializerMethodField atau read_only_fields.
 """
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import math
+
+from django.utils import timezone
 from rest_framework import serializers
 
 from dead_drop.models import FoodListing
@@ -17,8 +21,8 @@ class FoodListingSerializer(serializers.ModelSerializer):
     reserved_by = serializers.CharField(
         source="reserved_by.username", read_only=True, allow_null=True
     )
-    latitude = serializers.FloatField(read_only=True)
-    longitude = serializers.FloatField(read_only=True)
+    latitude = serializers.FloatField(min_value=-90.0, max_value=90.0)
+    longitude = serializers.FloatField(min_value=-180.0, max_value=180.0)
 
     class Meta:
         model = FoodListing
@@ -39,4 +43,38 @@ class FoodListingSerializer(serializers.ModelSerializer):
             "updated_at",
             "claimed_at",
         ]
-        read_only_fields = fields
+        read_only_fields = [
+            "id",
+            "status",
+            "status_label",
+            "owner",
+            "reserved_by",
+            "created_at",
+            "updated_at",
+            "claimed_at",
+        ]
+
+    @staticmethod
+    def _quantize_coordinate(value):
+        if not math.isfinite(value):
+            raise serializers.ValidationError("Koordinat harus berupa angka yang valid.")
+        try:
+            return Decimal(str(value)).quantize(
+                Decimal("0.000001"),
+                rounding=ROUND_HALF_UP,
+            )
+        except InvalidOperation as exc:
+            raise serializers.ValidationError("Koordinat harus berupa angka yang valid.") from exc
+
+    def validate_latitude(self, value):
+        return self._quantize_coordinate(value)
+
+    def validate_longitude(self, value):
+        return self._quantize_coordinate(value)
+
+    def validate_pickup_time(self, value):
+        if value <= timezone.now():
+            raise serializers.ValidationError(
+                "Jadwal penjemputan harus di waktu mendatang."
+            )
+        return value
