@@ -11,7 +11,7 @@ from decimal import Decimal
 from django.utils import timezone
 from rest_framework import serializers
 
-from graveyard.models import GraveyardItem
+from graveyard.models import DisposalReason, GraveyardItem
 
 
 class GraveyardItemSerializer(serializers.ModelSerializer):
@@ -26,6 +26,7 @@ class GraveyardItemSerializer(serializers.ModelSerializer):
         min_value=Decimal('0.00'),
         coerce_to_string=False,
         required=False,
+        allow_null=True,
     )
     effective_weight_kg = serializers.SerializerMethodField()
     estimated_loss = serializers.DecimalField(
@@ -34,6 +35,7 @@ class GraveyardItemSerializer(serializers.ModelSerializer):
         min_value=Decimal('0.00'),
         coerce_to_string=False,
         required=False,
+        allow_null=True,
     )
     estimated_carbon_kg = serializers.SerializerMethodField()
 
@@ -76,7 +78,67 @@ class GraveyardItemSerializer(serializers.ModelSerializer):
     def get_estimated_carbon_kg(self, obj):
         return float(obj.estimated_carbon_kg)
 
+    def validate_name(self, value):
+        cleaned = (value or '').strip()
+        if not cleaned:
+            raise serializers.ValidationError('Nama bahan makanan wajib diisi.')
+        return cleaned
+
+    def validate_weight_g(self, value):
+        return Decimal('0.00') if value is None else value
+
+    def validate_estimated_loss(self, value):
+        return Decimal('0.00') if value is None else value
+
     def validate_disposed_at(self, value):
-        if value and value > timezone.localdate():
+        if value is None:
+            return timezone.localdate()
+        if value > timezone.localdate():
             raise serializers.ValidationError('Tanggal dibuang tidak boleh di masa depan.')
         return value
+
+
+class GraveyardMoveSerializer(serializers.Serializer):
+    """Serializer validasi pemindahan item dari Death Clock ke Graveyard."""
+
+    reason = serializers.ChoiceField(
+        choices=DisposalReason.choices,
+        default=DisposalReason.EXPIRED,
+        required=False,
+    )
+    estimated_loss = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal('0.00'),
+        coerce_to_string=False,
+        required=False,
+        allow_null=True,
+        default=Decimal('0.00'),
+    )
+    weight_g = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal('0.00'),
+        coerce_to_string=False,
+        required=False,
+        allow_null=True,
+        default=Decimal('0.00'),
+    )
+    disposed_at = serializers.DateField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+    def validate_estimated_loss(self, value):
+        return Decimal('0.00') if value is None else value
+
+    def validate_weight_g(self, value):
+        return Decimal('0.00') if value is None else value
+
+    def validate_disposed_at(self, value):
+        if value is None:
+            return timezone.localdate()
+        if value > timezone.localdate():
+            raise serializers.ValidationError('Tanggal dibuang tidak boleh di masa depan.')
+        return value
+
+    def validate_notes(self, value):
+        return None if value is None else value.strip()
