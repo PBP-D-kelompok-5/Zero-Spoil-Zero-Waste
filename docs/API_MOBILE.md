@@ -34,7 +34,7 @@ Contoh yang sudah jadi ada di modul Death Clock: `death_clock/serializers.py`, `
 | Death Clock (Evan) | `/api/death-clock/` | `items/`, `items/<id>/` (lengkap: lihat bagian Death Clock di bawah) | login, data sendiri |
 | Recipe Alchemist (Nuno) | `/api/recipes/` | `?scope=mine\|community`, `<id>/` | community boleh tamu |
 | Dead Drop (Joshua) | `/api/dead-drop/` | `listings/`, `listings/<id>/` | boleh tamu |
-| Graveyard (Adam) | `/api/graveyard/` | `items/`, `items/<id>/` | login, data sendiri |
+| Graveyard (Adam) | `/api/graveyard/` | `items/`, `items/<id>/` (lengkap: lihat bagian Graveyard di bawah) | login, data sendiri |
 | Grimoire (Syarif) | `/api/grimoire/` | `guides/`, `guides/<id>/` | boleh tamu |
 
 ### Aturan akses
@@ -101,6 +101,32 @@ Contoh endpoint tulis lengkap untuk modul lain: `death_clock/api_views.py` dan `
   Kalau terlampaui: 429 dengan header `Retry-After` (detik).
 - Pilihan: `category` VEG, MEAT, DAIRY, GRAIN, OTHER; `storage` FRIDGE, FREEZER, PANTRY;
   `unit` pcs, butir, pack, ikat, g, kg, ml, l.
+
+## Endpoint Graveyard (`/api/graveyard/`)
+
+Semua endpoint wajib login (`403` untuk tamu) dan hanya menyentuh data milik pengguna sendiri
+(milik orang lain dibalas `404`). Request tulis memakai session + `X-CSRFToken`.
+
+| Method | Path | Body | Respons sukses |
+|---|---|---|---|
+| GET | `items/?category=&reason=&q=&date_from=&date_to=` | | 200 list catatan limbah milik pengguna |
+| POST | `items/` | `name` wajib; opsional `category`, `reason`, `notes`, `expiry_date`, `disposed_at`, `quantity`, `unit`, `weight_g`, `estimated_loss` | 201 catatan baru |
+| GET | `items/<id>/` | | 200 detail catatan |
+| PUT | `items/<id>/` | sama dengan POST (`name` wajib) | 200 catatan diperbarui |
+| PATCH | `items/<id>/` | field yang diubah saja | 200 catatan diperbarui |
+| DELETE | `items/<id>/` | | 204 tanpa body |
+| GET | `analytics/` | | 200 `{analytics: {...}, wrapped: [...]}` (ringkasan & slide *Haunting Wrapped*) |
+| POST | `move/<pantry_item_id>/` | opsional `reason`, `estimated_loss`, `weight_g`, `disposed_at`, `notes` | 201 catatan Graveyard; `PantryItem` asal ikut terhapus atomik |
+
+- Bawaan saat tambah (`items/`): `category` `OTHER`, `reason` `EXPIRED`, `quantity` `1`, `unit` `pcs`,
+  `weight_g` `0.00`, `estimated_loss` `0.00`, `disposed_at` hari ini.
+- Bawaan saat pindah (`move/<pantry_item_id>/`): `reason` `EXPIRED`, `estimated_loss` `0.00`,
+  `weight_g` `0.00`, `disposed_at` hari ini; bila `notes` tidak dikirim (`null`), memakai catatan dari `PantryItem`.
+- Validasi: `name` tidak boleh kosong/spasi saja, `quantity >= 1`, `weight_g` dan `estimated_loss` tidak boleh negatif,
+  `disposed_at` tidak boleh di masa depan.
+- Rate limit per pengguna: 60 request tulis per menit (`GET` pada `items/`, `items/<id>/`, dan `analytics/` tidak dihitung).
+- Pilihan `reason`: `EXPIRED`, `FORGOTTEN`, `SPOILED_EARLY`, `SMELL_TEXTURE`, `MOLD`, `OVERCOOKED`, `OTHER`.
+  Pilihan `category` dan `unit` sama dengan Death Clock.
 
 ## Request tulis dari Flutter (POST/PUT/PATCH/DELETE)
 
