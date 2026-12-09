@@ -11,6 +11,7 @@ Checkpoint 1 (wajib sudah jalan, sebaiknya juga di PWS):
     POST   /api/dead-drop/listings/<id>/cancel/  -> listing_cancel: Batalkan reservasi
     POST   /api/dead-drop/listings/<id>/claim/   -> listing_claim: Tandai sudah diklaim
     GET    /api/dead-drop/geocode/?q=            -> listing_geocode: Pencarian koordinat OpenStreetMap
+    GET    /api/dead-drop/reverse-geocode/?lat=&lon= -> listing_reverse_geocode: Alamat dari koordinat GPS
     GET    /api/dead-drop/summary/               -> listing_summary: Jumlah listing per status
 
 Aturan bersama (lihat docs/API_MOBILE.md):
@@ -31,7 +32,7 @@ from rest_framework.response import Response
 
 from dead_drop.models import FoodListing, ListingStatus
 from dead_drop.serializers import FoodListingSerializer
-from dead_drop.views import lookup_location
+from dead_drop.views import lookup_location, reverse_lookup_location
 
 
 def visible_listings_for(user):
@@ -235,6 +236,18 @@ def listing_claim(request, pk):
 @permission_classes([IsAuthenticated])
 def listing_geocode(request):
     result, error, status_code = lookup_location(request.query_params.get("q", ""))
+    if error is not None:
+        return Response({"detail": error}, status=status_code)
+    return Response(result, status=status_code)
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def listing_reverse_geocode(request):
+    result, error, status_code = reverse_lookup_location(
+        request.query_params.get("lat", ""),
+        request.query_params.get("lon", ""),
+    )
     if error is not None:
         return Response({"detail": error}, status=status_code)
     return Response(result, status=status_code)
