@@ -2158,3 +2158,33 @@ class FoodListingAPITests(APITestCase):
 
         self.assertEqual(response.status_code, 503)
         self.assertIn("detail", response.json())
+
+    def test_guest_summary_counts_available_only(self):
+        response = self.client.get(reverse("dead_drop_api:summary"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {"counts": {"available": 1, "reserved": 0, "claimed": 0}},
+        )
+
+    def test_owner_and_reserver_summary_include_private_counts(self):
+        for user in (self.owner, self.reserver):
+            self.client.force_authenticate(user=user)
+            response = self.client.get(reverse("dead_drop_api:summary"))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(
+                response.json(),
+                {"counts": {"available": 1, "reserved": 1, "claimed": 1}},
+            )
+
+    def test_other_user_summary_excludes_others_private_listings(self):
+        self.client.force_authenticate(user=self.other_user)
+
+        response = self.client.get(reverse("dead_drop_api:summary"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {"counts": {"available": 1, "reserved": 0, "claimed": 0}},
+        )
