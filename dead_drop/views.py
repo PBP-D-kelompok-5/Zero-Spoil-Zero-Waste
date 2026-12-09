@@ -232,6 +232,93 @@ def lookup_location(raw_query):
     return result, None, 200
 
 
+def reverse_lookup_location(raw_lat, raw_lon):
+    raw_lat_text = "" if raw_lat is None else str(raw_lat).strip()
+    raw_lon_text = "" if raw_lon is None else str(raw_lon).strip()
+
+    if not raw_lat_text or not raw_lon_text:
+        return None, "Koordinat latitude dan longitude wajib diisi.", 400
+
+    try:
+        lat_decimal = Decimal(raw_lat_text)
+        lon_decimal = Decimal(raw_lon_text)
+    except InvalidOperation:
+        return None, "Koordinat harus berupa angka yang valid.", 400
+
+    if not lat_decimal.is_finite() or not lon_decimal.is_finite():
+        return None, "Koordinat harus berupa angka yang valid.", 400
+
+    if not (Decimal("-90") <= lat_decimal <= Decimal("90")):
+        return None, "Koordinat latitude harus antara -90 dan 90.", 400
+
+    if not (Decimal("-180") <= lon_decimal <= Decimal("180")):
+        return None, "Koordinat longitude harus antara -180 dan 180.", 400
+
+    latitude = lat_decimal.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+    longitude = lon_decimal.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+
+    cache_lat = latitude.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP)
+    cache_lon = longitude.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP)
+    cache_key = f"dead_drop:nominatim:reverse:{cache_lat}:{cache_lon}"
+
+    cached_result = cache.get(cache_key)
+    if cached_result == {"not_found": True}:
+        return None, "Alamat lokasi tidak ditemukan.", 404
+
+    if cached_result is not None:
+        return (
+            {
+                "latitude": float(latitude),
+                "longitude": float(longitude),
+                "display_name": cached_result["display_name"],
+            },
+            None,
+            200,
+        )
+
+    # Berbagi batas 1 permintaan belum tercache per detik dengan pencarian Nominatim.
+    if not cache.add("dead_drop:nominatim:request_lock", True, timeout=1):
+        return None, "Tunggu sebentar sebelum mencari lokasi lain.", 429
+
+    try:
+        response = requests.get(
+            "https://nominatim.openstreetmap.org/reverse",
+            params={
+                "lat": str(latitude),
+                "lon": str(longitude),
+                "format": "jsonv2",
+            },
+            headers={
+                "User-Agent": settings.NOMINATIM_USER_AGENT,
+                "Accept-Language": "id",
+            },
+            timeout=5,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError):
+        return None, "Layanan pencarian lokasi sedang tidak tersedia.", 503
+
+    if not isinstance(payload, dict):
+        return None, "Respons lokasi dari layanan tidak valid.", 502
+
+    if payload.get("error"):
+        cache.set(cache_key, {"not_found": True}, timeout=300)
+        return None, "Alamat lokasi tidak ditemukan.", 404
+
+    display_name = payload.get("display_name")
+    if not isinstance(display_name, str) or not display_name.strip():
+        return None, "Respons lokasi dari layanan tidak valid.", 502
+
+    result = {
+        "latitude": float(latitude),
+        "longitude": float(longitude),
+        "display_name": display_name.strip(),
+    }
+    cache.set(cache_key, {"display_name": result["display_name"]}, timeout=86400)
+    return result, None, 200
+
+
 @login_required_ajax
 @require_GET
 def geocode_location(request):

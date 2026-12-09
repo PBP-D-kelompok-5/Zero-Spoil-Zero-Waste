@@ -2188,3 +2188,141 @@ class FoodListingAPITests(APITestCase):
             response.json(),
             {"counts": {"available": 1, "reserved": 0, "claimed": 0}},
         )
+
+    def test_guest_cannot_reverse_geocode_location(self):
+        response = self.client.get(
+            reverse("dead_drop_api:reverse-geocode"),
+            {"lat": "-6.34835", "lon": "106.829771"},
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    @patch("dead_drop.views.requests.get")
+    def test_authenticated_user_can_reverse_geocode_location(self, mock_get):
+        cache.clear()
+        self.client.force_authenticate(user=self.owner)
+        api_response = Mock()
+        api_response.json.return_value = {
+            "lat": "-6.3483504",
+            "lon": "106.8297716",
+            "display_name": "Asrama UI, Depok, Jawa Barat",
+        }
+        api_response.raise_for_status.return_value = None
+        mock_get.return_value = api_response
+
+        response = self.client.get(
+            reverse("dead_drop_api:reverse-geocode"),
+            {"lat": "-6.3483504", "lon": "106.8297716"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "latitude": -6.34835,
+                "longitude": 106.829772,
+                "display_name": "Asrama UI, Depok, Jawa Barat",
+            },
+        )
+        mock_get.assert_called_once()
+        self.assertEqual(
+            mock_get.call_args.args[0],
+            "https://nominatim.openstreetmap.org/reverse",
+        )
+
+    def test_reverse_geocode_rejects_missing_or_invalid_coordinates(self):
+        cache.clear()
+        self.client.force_authenticate(user=self.owner)
+
+        for params in (
+            {},
+            {"lat": "-6.34835"},
+            {"lat": "abc", "lon": "106.82"},
+            {"lat": "95", "lon": "106.82"},
+            {"lat": "-6.34", "lon": "190"},
+        ):
+            with self.subTest(params=params):
+                response = self.client.get(
+                    reverse("dead_drop_api:reverse-geocode"),
+                    params,
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("detail", response.json())
+
+    @patch("dead_drop.views.requests.get")
+    def test_reverse_geocode_returns_404_when_address_not_found(self, mock_get):
+        cache.clear()
+        self.client.force_authenticate(user=self.owner)
+        api_response = Mock()
+        api_response.json.return_value = {"error": "Unable to geocode"}
+        api_response.raise_for_status.return_value = None
+        mock_get.return_value = api_response
+
+        response = self.client.get(
+            reverse("dead_drop_api:reverse-geocode"),
+            {"lat": "0.0", "lon": "0.0"},
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertIn("detail", response.json())
+
+    @patch("dead_drop.views.requests.get")
+    def test_reverse_geocode_caches_nearby_coordinates(self, mock_get):
+        cache.clear()
+        self.client.force_authenticate(user=self.owner)
+        api_response = Mock()
+        api_response.json.return_value = {
+            "display_name": "Asrama UI, Depok, Jawa Barat",
+        }
+        api_response.raise_for_status.return_value = None
+        mock_get.return_value = api_response
+
+        first = self.client.get(
+            reverse("dead_drop_api:reverse-geocode"),
+            {"lat": "-6.348351", "lon": "106.829771"},
+        )
+        second = self.client.get(
+            reverse("dead_drop_api:reverse-geocode"),
+            {"lat": "-6.348352", "lon": "106.829772"},
+        )
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["display_name"], "Asrama UI, Depok, Jawa Barat")
+        self.assertEqual(second.json()["latitude"], -6.348352)
+        mock_get.assert_called_once()
+
+    @patch("dead_drop.views.requests.get")
+    def test_reverse_geocode_returns_429_when_rate_limited(self, mock_get):
+        cache.clear()
+        self.client.force_authenticate(user=self.owner)
+        api_response = Mock()
+        api_response.json.return_value = {"display_name": "Asrama UI, Depok"}
+        api_response.raise_for_status.return_value = None
+        mock_get.return_value = api_response
+
+        first = self.client.get(
+            reverse("dead_drop_api:reverse-geocode"),
+            {"lat": "-6.34835", "lon": "106.829771"},
+        )
+        second = self.client.get(
+            reverse("dead_drop_api:reverse-geocode"),
+            {"lat": "-6.20000", "lon": "106.816666"},
+        )
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 429)
+        self.assertIn("detail", second.json())
+
+    @patch("dead_drop.views.requests.get", side_effect=Timeout)
+    def test_reverse_geocode_returns_503_on_upstream_timeout(self, mock_get):
+        cache.clear()
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.get(
+            reverse("dead_drop_api:reverse-geocode"),
+            {"lat": "-6.34835", "lon": "106.829771"},
+        )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("detail", response.json())
