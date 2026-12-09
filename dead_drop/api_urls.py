@@ -12,4 +12,5 @@ urlpatterns = [
     path('listings/<int:pk>/cancel/', api_views.listing_cancel, name='listing-cancel'),
     path('listings/<int:pk>/claim/', api_views.listing_claim, name='listing-claim'),
     path('geocode/', api_views.listing_geocode, name='geocode'),
+    path('summary/', api_views.listing_summary, name='summary'),
 ]

@@ -11,6 +11,7 @@ Checkpoint 1 (wajib sudah jalan, sebaiknya juga di PWS):
     POST   /api/dead-drop/listings/<id>/cancel/  -> listing_cancel: Batalkan reservasi
     POST   /api/dead-drop/listings/<id>/claim/   -> listing_claim: Tandai sudah diklaim
     GET    /api/dead-drop/geocode/?q=            -> listing_geocode: Pencarian koordinat OpenStreetMap
+    GET    /api/dead-drop/summary/               -> listing_summary: Jumlah listing per status
 
 Aturan bersama (lihat docs/API_MOBILE.md):
 - Pakai pola fungsi @api_view seperti Tutorial 07; route didaftarkan di api_urls.py modul ini.
@@ -20,12 +21,12 @@ Aturan bersama (lihat docs/API_MOBILE.md):
 - Jangan pakai @csrf_exempt. Request tulis dari Flutter membawa token CSRF (docs/API_MOBILE.md).
 - Error memakai format bawaan DRF: {"detail": "..."} atau {"nama_field": ["pesan"]}.
 """
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
+from rest_framework.permissions import AllowAny, IsAuthenticated, IsAuthenticatedOrReadOnly
 from rest_framework.response import Response
 
 from dead_drop.models import FoodListing, ListingStatus
@@ -237,3 +238,17 @@ def listing_geocode(request):
     if error is not None:
         return Response({"detail": error}, status=status_code)
     return Response(result, status=status_code)
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def listing_summary(request):
+    counts = {status_value: 0 for status_value in ListingStatus.values}
+    rows = (
+        visible_listings_for(request.user)
+        .values("status")
+        .annotate(total=Count("id"))
+    )
+    for row in rows:
+        counts[row["status"]] = row["total"]
+    return Response({"counts": counts})
